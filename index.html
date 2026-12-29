@@ -1191,6 +1191,21 @@ td.num, th.num{text-align:right;font-family:var(--font-mono);}
       <button class="btn btn-sm" onclick="cerrarEditarCompra()">✕ Cerrar</button>
     </div>
     <p class="helptext" style="margin-top:0;" id="ecompra-info"></p>
+    <div id="ecompra-cantidad-wrap" style="display:none;margin-bottom:16px;padding:12px;background:#FFF8E1;border:1px solid #E8D48A;border-radius:8px;">
+      <div style="font-weight:700;font-size:13px;margin-bottom:6px;">📏 Corregir la cantidad que entró al inventario</div>
+      <p class="helptext" style="margin:0 0 10px;">El <strong>valor pagado no cambia</strong>. Solo se corrige cuántos <span id="ecompra-unidad-txt">m²</span> entraron al kárdex; el costo por unidad y el costo promedio se recalculan solos.</p>
+      <div class="grid grid-2" style="align-items:end;">
+        <div class="field"><label>Cantidad registrada hoy</label><input type="text" id="ecompra-cant-actual" disabled></div>
+        <div class="field"><label>Cantidad correcta (<span id="ecompra-unidad-txt2">m²</span>)</label><input type="number" id="ecompra-cant-nueva" step="0.01" min="0" oninput="previsualizarCantidadCompra()"></div>
+      </div>
+      <details style="margin-top:8px;"><summary style="cursor:pointer;font-size:12px;color:var(--gris-texto);">¿Lo sabes en metros lineales? Calcular los m²</summary>
+        <div class="grid grid-2" style="align-items:end;margin-top:8px;">
+          <div class="field"><label>Metros lineales del rollo</label><input type="number" id="ecompra-ml" step="0.01" min="0" oninput="calcularM2DesdeLineales()"></div>
+          <div class="field"><label>Ancho del rollo (cm)</label><input type="number" id="ecompra-ancho-cm" step="1" min="0" oninput="calcularM2DesdeLineales()"></div>
+        </div>
+      </details>
+      <p class="helptext" id="ecompra-cant-preview" style="margin:10px 0 0;padding:8px 10px;background:#fff;border-radius:6px;"></p>
+    </div>
     <div class="grid grid-2" style="margin-bottom:12px;align-items:end;">
       <div class="field"><label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="ecompra-aplica-iva" style="width:16px;height:16px;"> Tiene IVA</label></div>
       <div class="field"><label>IVA (%)</label><input type="number" id="ecompra-iva-pct" step="0.5"></div>
@@ -4093,7 +4108,7 @@ function renderCompras(){
         rows += `<td rowspan="${grupo.length}" class="num">${moneda(totalGrupo)}${ivaGrupo>0? '<br><small style="color:#6B6A63;">incl. IVA '+moneda(ivaGrupo)+'</small>':''}</td>`;
         rows += `<td rowspan="${grupo.length}">${c.proveedor? '<button class="btn btn-sm" onclick="generarOCProveedor(\''+c._origen+'\',\''+c.codigo+'\')" title="Exportar orden de compra a PDF">📄 PDF</button>':''}${!todasPagadas? '<button class="btn btn-sm btn-verde" onclick="abrirPagoCompra(\''+c.codigo+'\')">Pagar</button>':''}</td>`;
       }
-      rows += `<td><button class="btn btn-sm" onclick="abrirEditarCompra(${origenArg})" title="Editar IVA/retención de este ítem">✏️</button> <button class="btn btn-sm" onclick="eliminarCompra(${origenArg})" title="Elimina solo este ítem">✕</button></td>`;
+      rows += `<td><button class="btn btn-sm" onclick="abrirEditarCompra(${origenArg})" title="Editar IVA, retención o corregir la cantidad de este ítem">✏️</button> <button class="btn btn-sm" onclick="eliminarCompra(${origenArg})" title="Elimina solo este ítem">✕</button></td>`;
       rows += `</tr>`;
     });
     i = j;
@@ -4204,17 +4219,67 @@ function abrirEditarCompra(origen, idx){
   document.getElementById('ecompra-iva-pct').value = c.ivaPct!==undefined? c.ivaPct : 19;
   document.getElementById('ecompra-aplica-retencion').checked = !!c.aplicaRetencion;
   document.getElementById('ecompra-retencion-pct').value = c.retencionPct!==undefined? c.retencionPct : 4;
+  // Corrección de cantidad (solo compras de insumo, que son las que alimentan el kárdex)
+  const wrapCant = document.getElementById('ecompra-cantidad-wrap');
+  if(c.tipo==='insumo' && c.cantidad>0){
+    wrapCant.style.display='block';
+    const u = c.unidad||'m²';
+    document.getElementById('ecompra-unidad-txt').textContent = u;
+    document.getElementById('ecompra-unidad-txt2').textContent = u;
+    document.getElementById('ecompra-cant-actual').value = numFmt(c.cantidad,2)+' '+u+(c.detalleCompra? '  ('+c.detalleCompra+')' : '');
+    document.getElementById('ecompra-cant-nueva').value = '';
+    document.getElementById('ecompra-ml').value = '';
+    document.getElementById('ecompra-ancho-cm').value = c.anchoRollo>0? Math.round(c.anchoRollo*100) : '';
+  }else{
+    wrapCant.style.display='none';
+  }
+  previsualizarCantidadCompra();
   document.getElementById('modal-editar-compra').style.display='flex';
 }
 function cerrarEditarCompra(){
   document.getElementById('modal-editar-compra').style.display='none';
   editarCompraOrigen = null; editarCompraIdx = null;
 }
+function calcularM2DesdeLineales(){
+  const ml = parseFloat(document.getElementById('ecompra-ml').value)||0;
+  const ancho = parseFloat(document.getElementById('ecompra-ancho-cm').value)||0;
+  if(ml>0 && ancho>0){
+    document.getElementById('ecompra-cant-nueva').value = (Math.round(ml*ancho/100*100)/100).toString();
+  }
+  previsualizarCantidadCompra();
+}
+function previsualizarCantidadCompra(){
+  const el = document.getElementById('ecompra-cant-preview');
+  if(!el) return;
+  const wrap = document.getElementById('ecompra-cantidad-wrap');
+  if(editarCompraOrigen===null || wrap.style.display==='none'){ el.innerHTML=''; return; }
+  const c = _listaPorOrigen(editarCompraOrigen)[editarCompraIdx];
+  if(!c){ el.innerHTML=''; return; }
+  const nueva = parseFloat(document.getElementById('ecompra-cant-nueva').value);
+  if(!(nueva>0)){ el.innerHTML = 'Deja vacío si la cantidad está bien y solo quieres corregir IVA o retención.'; return; }
+  const u = c.unidad||'m²';
+  const diff = nueva - c.cantidad;
+  const saldoAhora = saldoInsumo(c.insumoId);
+  const saldoDespues = saldoAhora + diff;
+  const costoNuevo = c.total/nueva;
+  el.innerHTML = 'Valor de la compra (no cambia): <strong>'+moneda(c.total)+'</strong><br>'
+    +'Costo por '+u+': '+moneda(c.total/c.cantidad)+' → <strong>'+moneda(costoNuevo)+'</strong><br>'
+    +'Inventario de este material: '+numFmt(saldoAhora,2)+' → <strong'+(saldoDespues<0?' style="color:#B23B3B;"':'')+'>'+numFmt(saldoDespues,2)+' '+u+'</strong> ('+(diff>0?'+':'')+numFmt(diff,2)+')'
+    +(saldoDespues<0? '<br><span style="color:#B23B3B;">⚠ El saldo quedaría negativo: ya se consumió más de lo que quedaría de esta compra.</span>' : '');
+}
 function guardarEdicionCompra(){
   if(editarCompraOrigen===null) return;
   const lista = _listaPorOrigen(editarCompraOrigen);
   const c = lista[editarCompraIdx];
   if(!c) return;
+  // Primero se valida la corrección de cantidad (antes de tocar nada), por si hay que cancelar
+  if(c.tipo==='insumo' && c.cantidad>0 && document.getElementById('ecompra-cantidad-wrap').style.display!=='none'){
+    const nuevaChk = parseFloat(document.getElementById('ecompra-cant-nueva').value);
+    if(nuevaChk>0 && Math.abs(nuevaChk-c.cantidad)>0.0001){
+      const saldoDespuesChk = saldoInsumo(c.insumoId) + (nuevaChk-c.cantidad);
+      if(saldoDespuesChk<-0.0001 && !confirm('Con esta corrección el inventario de "'+(c.insumoNombre||'este material')+'" quedaría en '+numFmt(saldoDespuesChk,2)+' '+(c.unidad||'')+' (negativo), porque ya se consumió más de lo que quedaría. ¿Corregir de todas formas?')) return;
+    }
+  }
   const base = c.baseGravable!==undefined? c.baseGravable : (c.total||0);
   const totalAntes = c.total||0;
   const aplicaIva = document.getElementById('ecompra-aplica-iva').checked;
@@ -4238,17 +4303,41 @@ function guardarEdicionCompra(){
       pagoExistente.monto = Math.max(0, pagoExistente.monto+delta);
     }
   }
+  // Corrección de la cantidad ingresada (p. ej. se digitó en metros lineales y no en m²): el valor
+  // pagado NO cambia — solo la cantidad que entra al kárdex y, por tanto, el costo por unidad.
+  let cantidadCorregida = null;
+  if(c.tipo==='insumo' && c.cantidad>0 && document.getElementById('ecompra-cantidad-wrap').style.display!=='none'){
+    const nueva = parseFloat(document.getElementById('ecompra-cant-nueva').value);
+    if(nueva>0 && Math.abs(nueva-c.cantidad)>0.0001){
+      const cantAntes = c.cantidad;
+      const movCant = state.movimientos.filter(m=>m.referencia===c.codigo && m.tipo==='entrada' && m.insumoId===c.insumoId);
+      // si el mismo insumo está dos veces en la misma OC, se toma el movimiento con la cantidad vieja
+      const movPrev = movCant.find(m=>Math.abs(m.cantidad-cantAntes)<0.0001) || movCant[0];
+      const unidadTxt = c.unidad||'m²';
+      c.cantidad = nueva;
+      c.precioUnit = base/nueva; // precio sin IVA por unidad
+      c.modoCompra = 'm2';
+      c.detalleCompra = numFmt(nueva,2)+' '+unidadTxt+' (corregido; se había registrado '+numFmt(cantAntes,2)+' '+unidadTxt+')';
+      if(movPrev){
+        movPrev.cantidad = nueva;
+        movPrev.nota = (movPrev.nota? movPrev.nota.replace(/\s*\[Cantidad corregida[^\]]*\]/,'') : 'Compra')+' [Cantidad corregida de '+numFmt(cantAntes,2)+' a '+numFmt(nueva,2)+' '+unidadTxt+' el '+new Date().toISOString().slice(0,10)+']';
+      }
+      cantidadCorregida = {antes:cantAntes, despues:nueva};
+    }
+  }
   // si es un insumo, el kárdex también debe reflejar la corrección del IVA (KHLEE no es
   // responsable de IVA, así que el IVA pagado sí es parte del costo real del material)
   if(c.tipo==='insumo' && c.cantidad>0){
-    const mov = state.movimientos.find(m=>m.referencia===c.codigo && m.tipo==='entrada' && m.insumoId===c.insumoId);
+    const movs = state.movimientos.filter(m=>m.referencia===c.codigo && m.tipo==='entrada' && m.insumoId===c.insumoId);
+    const mov = movs.find(m=>Math.abs(m.cantidad-c.cantidad)<0.0001) || movs[0];
     if(mov) mov.precioUnit = c.total/c.cantidad;
   }
   guardarEstado();
   cerrarEditarCompra();
   renderCompras();
   if(typeof renderContabilidad==='function') renderContabilidad();
-  mostrarToast('Compra '+c.codigo+' actualizada.');
+  if(typeof renderInventario==='function') renderInventario();
+  mostrarToast(cantidadCorregida? 'Compra '+c.codigo+' corregida: '+numFmt(cantidadCorregida.antes,2)+' → '+numFmt(cantidadCorregida.despues,2)+' '+(c.unidad||'')+'. Valor sin cambios.' : 'Compra '+c.codigo+' actualizada.');
 }
 /* ============ AJUSTE DE INVENTARIO POR CONTEO FÍSICO ============ */
 // El consumo por m² (sobre todo el reparto de tinta entre colores) es un estimado — con el
