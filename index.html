@@ -1074,6 +1074,7 @@ td.num, th.num{text-align:right;font-family:var(--font-mono);}
     <p class="helptext" id="cobro-desglose" style="margin:8px 0;padding:10px 12px;background:#F4F5FA;border-radius:6px;"></p>
     <div class="btn-row" style="margin:0 0 12px;"><button class="btn btn-sm btn-mostaza" onclick="abrirEditarRetencionesCC(cobroActual)">✏️ Editar retenciones de esta cuenta</button> <button class="btn btn-sm" id="btn-recalcular-retenciones" onclick="recalcularRetencionesCC(cobroActual)">🔄 Volver a la configuración actual</button></div>
     <p class="helptext" style="margin-top:0;">Saldo por cobrar (sobre el neto): <strong id="cobro-saldo"></strong></p>
+    <div id="cobro-historial" style="margin:12px 0;"></div>
     <div class="field" style="margin:14px 0;"><label>Valor realmente recibido</label><input type="number" id="cobro-monto" step="1000"></div>
     <div class="btn-row"><button class="btn btn-verde" onclick="registrarCobro()">+ Registrar cobro</button></div>
   </div>
@@ -5887,7 +5888,41 @@ function abrirCobro(codigoCC){
     'Valor bruto: <strong>'+moneda(cc.valorBruto||0)+'</strong> · '+detalleRet+' · Neto a recibir: <strong>'+moneda(cc.neto||0)+'</strong>';
   document.getElementById('cobro-saldo').textContent = moneda(saldo);
   document.getElementById('cobro-monto').value = saldo>0? Math.round(saldo) : '';
+  renderHistorialCobros(codigoCC);
   document.getElementById('modal-cobro').style.display='flex';
+}
+// Lista de los cobros ya registrados sobre una cuenta de cobro, cada uno con su botón para anularlo
+// (por si se marcó como cobrado por error o con un valor equivocado).
+function renderHistorialCobros(codigoCC){
+  const cont = document.getElementById('cobro-historial');
+  if(!cont) return;
+  const filas = [];
+  state.ingresos.forEach((i,idx)=>{ if(i.ccCodigo===codigoCC) filas.push({i,idx}); });
+  if(filas.length===0){ cont.innerHTML=''; return; }
+  cont.innerHTML = '<div style="font-size:12px;font-weight:700;text-transform:uppercase;color:var(--gris-texto);margin-bottom:6px;">Cobros ya registrados</div>'
+    +'<table><tbody>'+filas.map(({i,idx})=>`<tr><td>${i.fecha}</td><td class="num">${moneda(i.monto)}</td><td style="text-align:right;"><button class="btn btn-sm" style="color:#B23B3B;" onclick="anularCobro(${idx})" title="Borra este cobro y lo saca de Caja">↩ Anular este cobro</button></td></tr>`).join('')+'</tbody></table>';
+}
+// Reversa un cobro registrado por error: lo quita de los ingresos, saca su entrada de Caja y, si
+// con eso la cuenta de cobro queda sin ningún cobro, también quita las retenciones que se habían
+// contabilizado al registrar el primero (vuelven a contabilizarse solas cuando se registre el cobro real).
+function anularCobro(idxIngreso){
+  const ing = state.ingresos[idxIngreso];
+  if(!ing) return;
+  if(!confirm('¿Anular el cobro de '+moneda(ing.monto)+' del '+ing.fecha+' de '+ing.ccCodigo+'?\n\nSe quita de la cuenta de cobro y también de Caja, y el saldo por cobrar vuelve a subir.')) return;
+  const codigo = ing.ccCodigo;
+  state.ingresos.splice(idxIngreso,1);
+  // la entrada correspondiente en Caja: mismo código de cuenta, mismo valor y misma fecha
+  let iPago = state.pagos.findIndex(p=>p.tipo==='ingreso' && p.referencia===codigo && Math.abs(p.monto-ing.monto)<0.5 && p.fecha===ing.fecha);
+  if(iPago<0) iPago = state.pagos.findIndex(p=>p.tipo==='ingreso' && p.referencia===codigo && Math.abs(p.monto-ing.monto)<0.5);
+  if(iPago>=0) state.pagos.splice(iPago,1);
+  const quedan = state.ingresos.some(i=>i.ccCodigo===codigo);
+  if(!quedan) state.retencionesRecibidas = (state.retencionesRecibidas||[]).filter(r=>r.ccCodigo!==codigo);
+  guardarEstado();
+  if(cobroActual===codigo) abrirCobro(codigo);
+  renderContabilidad();
+  if(typeof renderHistorial==='function') renderHistorial();
+  if(typeof renderOrdenes==='function') renderOrdenes();
+  mostrarToast('Cobro anulado: '+codigo+' vuelve a tener '+moneda(cuentasPorCobrar().find(c=>c.codigo===codigo)?.saldo||0)+' por cobrar.');
 }
 function cerrarCobro(){ document.getElementById('modal-cobro').style.display='none'; cobroActual=null; }
 function registrarCobro(){
@@ -6532,8 +6567,10 @@ function renderContabilidad(){
         <thead><tr><th>Fecha</th><th>Concepto</th><th class="num">Entrada</th><th class="num">Salida</th><th></th></tr></thead>
         <tbody>${state.pagos.slice(0,50).map((p,idx)=>{
           const puedeVincular = p.tipo==='egreso' && p.referencia==='manual' && state.prestamos.length>0;
+          const idxCobro = (p.tipo==='ingreso' && p.referencia && /^Cobro /.test(p.concepto||''))
+            ? state.ingresos.findIndex(i=>i.ccCodigo===p.referencia && Math.abs(i.monto-p.monto)<0.5 && i.fecha===p.fecha) : -1;
           return `<tr><td>${p.fecha}</td><td>${p.concepto}</td><td class="num" style="color:#2E7D4F;">${p.tipo==='ingreso'?moneda(p.monto):''}</td><td class="num" style="color:#B23B3B;">${p.tipo==='egreso'?moneda(p.monto):''}</td>
-          <td style="white-space:nowrap;">${puedeVincular? `<select id="vinc-prest-${idx}" style="font-size:11px;padding:2px;"><option value="">Vincular a préstamo…</option>${opcionesPrestamo}</select> <button class="btn btn-sm" onclick="reclasificarComoAbonoPrestamo(${idx}, document.getElementById('vinc-prest-${idx}').value)">✓</button>` : ''}</td></tr>`;
+          <td style="white-space:nowrap;">${idxCobro>=0? `<button class="btn btn-sm" style="color:#B23B3B;" title="Anular este cobro (se quita de la cuenta de cobro y de Caja)" onclick="anularCobro(${idxCobro})">↩ Anular</button> ` : ''}${puedeVincular? `<select id="vinc-prest-${idx}" style="font-size:11px;padding:2px;"><option value="">Vincular a préstamo…</option>${opcionesPrestamo}</select> <button class="btn btn-sm" onclick="reclasificarComoAbonoPrestamo(${idx}, document.getElementById('vinc-prest-${idx}').value)">✓</button>` : ''}</td></tr>`;
         }).join('')}</tbody>
       </table>${state.pagos.length>50? '<p class="helptext">Mostrando los 50 movimientos más recientes. El Excel exporta todos.</p>':''}`;
   }
